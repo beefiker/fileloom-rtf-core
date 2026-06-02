@@ -3,6 +3,7 @@ package dev.jaeyoung.fileloom.rtf
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class RtfParserTest {
@@ -38,6 +39,97 @@ class RtfParserTest {
         )
 
         assertEquals("Smart quote: \u2019 done", document.plainText)
+    }
+
+    @Test
+    fun decodesAnsiCodePageHexEscapes() {
+        val document = RtfParser.parse(
+            """{\rtf1\ansi\ansicpg1252 Curly: \'93Hello\'94\par}"""
+        )
+
+        assertEquals("Curly: \u201cHello\u201d", document.plainText)
+    }
+
+    @Test
+    fun generatesNumberedListMarkersFromListTable() {
+        val document = RtfParser.parse(
+            """
+            {\rtf1\ansi
+            {\*\listtable
+            {\list
+            {\listlevel\levelnfc0\levelstartat1{\leveltext\'02\'00.;}\fi-360\li720}
+            {\listlevel\levelnfc0\levelstartat1{\leveltext\'04\'00.\'01.;}\fi-360\li1080}
+            \listid7}}
+            {\*\listoverridetable{\listoverride\listid7\listoverridecount0\ls3}}
+            \pard\ls3\ilvl0 Introduction\par
+            \pard\ls3\ilvl1 Details\par
+            \pard\ls3\ilvl0 Next\par}
+            """.trimIndent()
+        )
+
+        assertEquals("1. Introduction\n1.1. Details\n2. Next", document.plainText)
+    }
+
+    @Test
+    fun skipsWhitespaceOnlyParagraphsAroundGroupedListItems() {
+        val document = RtfParser.parse(
+            """
+            {\rtf1\ansi
+            {\*\listtable{\list{\listlevel\levelnfc0\levelstartat1{\leveltext\'02\'00.;}\fi-360\li720}\listid7}}
+            {\*\listoverridetable{\listoverride\listid7\listoverridecount0\ls3}}
+            \pard\ls3
+            {First
+            \par
+            }
+            \pard\ls3
+            {Second
+            \par
+            }}
+            """.trimIndent()
+        )
+
+        assertEquals("1. First\n2. Second", document.plainText)
+    }
+
+    @Test
+    fun exposesTableRowsAndCellsAsDocumentBlocks() {
+        val document = RtfParser.parse(
+            """{\rtf1\ansi\trowd\cellx1200\cellx2400\pard\intbl Left\cell Right\cell\row\pard After\par}"""
+        )
+
+        val blocksGetter = document::class.java.methods.firstOrNull { it.name == "getBlocks" }
+        assertNotNull(blocksGetter, "RtfDocument should expose ordered blocks for tables.")
+        val blocks = blocksGetter.invoke(document) as List<*>
+        assertEquals("RtfTableRow", blocks.first()!!::class.simpleName)
+        val cellsGetter = blocks.first()!!::class.java.methods.first { it.name == "getCells" }
+        val cells = cellsGetter.invoke(blocks.first()) as List<*>
+        assertEquals(2, cells.size)
+        assertEquals("Left\tRight\nAfter", document.plainText)
+    }
+
+    @Test
+    fun exposesParagraphSpacingIndentAndInlineColor() {
+        val document = RtfParser.parse(
+            """{\rtf1\ansi{\colortbl;\red255\green0\blue0;}\pard\sb120\sa240\li720\fi-360 Before \cf1 Red\cf0 Plain\par}"""
+        )
+
+        val paragraph = document.paragraphs.single()
+        val formatGetter = paragraph::class.java.methods.firstOrNull { it.name == "getFormat" }
+        assertNotNull(formatGetter, "RtfParagraph should expose spacing and indent metadata.")
+        val format = formatGetter.invoke(paragraph)
+        assertEquals(120, format::class.java.methods.first { it.name == "getSpacingBeforeTwips" }.invoke(format))
+        assertEquals(240, format::class.java.methods.first { it.name == "getSpacingAfterTwips" }.invoke(format))
+        assertEquals(720, format::class.java.methods.first { it.name == "getLeftIndentTwips" }.invoke(format))
+        assertEquals(-360, format::class.java.methods.first { it.name == "getFirstLineIndentTwips" }.invoke(format))
+
+        val redInline = paragraph.inlines.first { it.text == "Red" }
+        val colorGetter = redInline.style::class.java.methods.firstOrNull { it.name == "getForegroundColor" }
+        assertNotNull(colorGetter, "RtfTextStyle should expose simple foreground colors.")
+        val color = colorGetter.invoke(redInline.style)
+        assertNotNull(color)
+        assertEquals(255, color::class.java.methods.first { it.name == "getRed" }.invoke(color))
+        assertEquals(0, color::class.java.methods.first { it.name == "getGreen" }.invoke(color))
+        assertEquals(0, color::class.java.methods.first { it.name == "getBlue" }.invoke(color))
     }
 
     @Test
